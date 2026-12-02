@@ -1,7 +1,7 @@
 // 시계 1개 = 저장 항목 1개 (크롬 동기화의 항목당 8KB 제한 회피). 저장 위치는 sync.js가 정한다
 const FIELDS = [
   "list", "brand", "model", "price", "stars",
-  "diameter", "thickness", "lug", "weight", "weightNote", "movement", "reserve", "material", "water", "released",
+  "diameter", "thickness", "lug", "lugWidth", "weight", "weightNote", "movement", "reserve", "material", "water", "released",
   "date", "method", "paid", "soldDate", "soldPrice", "soldNote",
   "note", "hidden",
 ];
@@ -608,6 +608,7 @@ const prompt = (list) => `위 시계의 정보를 아래 JSON 배열 형식으�
     "diameter": null,
     "thickness": null,
     "lug": null,
+    "lugWidth": null,
     "weight": null,
     "weightNote": "",
     "movement": "",
@@ -626,6 +627,7 @@ const prompt = (list) => `위 시계의 정보를 아래 JSON 배열 형식으�
 - model: 모델명 (브랜드명 제외). 레퍼런스 번호가 있는 모델이면 모델명 뒤에 붙여 표기 (예: Submariner 124060), 없으면 모델명만
 - price: 한국 원화 기준 정수, 모르면 null
 - diameter, thickness, lug: 케이스 직경, 두께, 러그 투 러그. mm 단위 숫자, 확인 못 하면 null. 러그 투 러그는 공식 표기가 없으면 시계 매체 리뷰의 실측값 사용
+- lugWidth: 러그 사이즈(러그 사이 간격 = 스트랩 폭). mm 단위 숫자, 확인 못 하면 null
 - weight: 무게. g 단위 숫자, 확인 못 하면 null. 공식 표기가 없으면 시계 매체 리뷰의 실측값 사용
 - weightNote: weight를 잰 기준 (예: 브레이슬릿 포함, 헤드만, 러버 스트랩 포함). 30자 이내, weight가 null이거나 기준을 모르면 빈 문자열
 - movement: 구동 방식과 칼리버 (예: 오토매틱 Cal. 3230)
@@ -686,6 +688,7 @@ function parseWatches(text) {
       diameter: num(raw.diameter),
       thickness: num(raw.thickness),
       lug: num(raw.lug),
+      lugWidth: num(raw.lugWidth),
       weight: num(raw.weight),
       weightNote: clip(raw.weightNote, 30),
       movement: clip(raw.movement, 60),
