@@ -42,7 +42,10 @@ const idb = (request) =>
 const imgGet = async (key) => idb((await imgStore("readonly")).get(key));
 const imgPut = async (key, blob) => idb((await imgStore("readwrite")).put(blob, key));
 /** 더는 쓰이지 않는 사진을 기기에서 지운다. 실패해도 파일만 남을 뿐이라 무시 */
-const imgDelete = (key) => imgStore("readwrite").then((store) => idb(store.delete(key))).catch(() => {});
+const imgDelete = (key) =>
+  imgStore("readwrite")
+    .then((store) => Promise.all([key, fitKey(key), ...oldFitKeys(key)].map((k) => idb(store.delete(k)))))
+    .catch(() => {});
 
 /** 이미지를 줄여 JPEG로 만든다 */
 async function shrink(source) {
@@ -54,6 +57,91 @@ async function shrink(source) {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   return canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+}
+
+// 대표 사진은 흰 여백을 잘라 내고 정사각 틀에 같은 폭으로 다시 앉혀, 사이트마다 다른 여백 때문에 시계 크기가 달라 보이지 않게 한다.
+// 이 시각 이후 저장한 시계만 맞춘다 — 예전 사진은 그대로 두고, 가져오기로 갱신하면 맞춰진다
+const FIT_SINCE = Date.UTC(2026, 11, 10);
+// 시계 크기 = √(케이스 폭(크라운 제외) × 전체 높이). 이 값이 틀에서 차지하는 비율.
+// 긴 변만 맞추면 스트랩 길이가 기준이 돼 사각 시계가 작아지고, 폭만 맞추면 세로로 긴 사각 시계가 너무 커진다.
+// 0.62 ≈ 원형 시계가 폭 44%·높이 88%일 때
+const FIT_SIZE = 0.62;
+// 폭이 좁은 시계를 키우다 케이스까지 잘리지 않게, 내용 높이는 틀의 이 배수까지만(넘치는 스트랩 끝은 잘린다)
+const FIT_MAX_H = 1.3;
+// 맞추는 방식이 바뀌면 이름을 바꿔 새로 만든다. 예전 방식으로 만든 것은 새로 만들 때 지운다
+const fitKey = (value) => `fit5:${value}`;
+const oldFitKeys = (value) => ["fit", "fit2", "fit3", "fit4"].map((v) => `${v}:${value}`);
+
+/** 흰 배경 사진의 여백을 잘라 정사각 JPEG로. 가장자리가 흰색이 아니면(연출 사진 등) 기준이 없으므로 그대로 돌려준다 */
+async function fitCover(blob) {
+  const bitmap = await createImageBitmap(blob);
+  const { width: w, height: h } = bitmap;
+  const src = new OffscreenCanvas(w, h).getContext("2d");
+  src.fillStyle = "#fff";
+  src.fillRect(0, 0, w, h);
+  src.drawImage(bitmap, 0, 0);
+  const { data } = src.getImageData(0, 0, w, h);
+  const bg = (i) => data[i * 4] * 0.299 + data[i * 4 + 1] * 0.587 + data[i * 4 + 2] * 0.114 > 235;
+
+  let edge = 0;
+  let white = 0;
+  for (let x = 0; x < w; x++, edge += 2) white += bg(x) + bg((h - 1) * w + x);
+  for (let y = 0; y < h; y++, edge += 2) white += bg(y * w) + bg(y * w + w - 1);
+  if (white < edge * 0.9) return blob;
+
+  // 열·행마다 내용 픽셀 수를 세어, 그 줄 길이의 1% 이상인 줄만 내용으로 본다 — 먼지·압축 잡티 몇 픽셀에 범위가 끌려가 치우치지 않게
+  const cols = new Uint32Array(w);
+  const rows = new Uint32Array(h);
+  const rowL = new Int32Array(h).fill(w);
+  const rowR = new Int32Array(h).fill(-1);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (bg(y * w + x)) continue;
+      cols[x]++;
+      rows[y]++;
+      rowL[y] = Math.min(rowL[y], x);
+      rowR[y] = Math.max(rowR[y], x);
+    }
+  }
+  const colMin = Math.max(2, h * 0.01);
+  const rowMin = Math.max(2, w * 0.01);
+  const x0 = cols.findIndex((n) => n >= colMin);
+  const x1 = cols.findLastIndex((n) => n >= colMin);
+  const y0 = rows.findIndex((n) => n >= rowMin);
+  const y1 = rows.findLastIndex((n) => n >= rowMin);
+  if (x0 < 0 || y0 < 0) return blob;
+
+  const [cw, ch] = [x1 - x0 + 1, y1 - y0 + 1];
+  // 크라운이 한쪽에만 있어 범위의 가운데는 케이스 중심에서 벗어난다. 케이스 중심축에 붙은 스트랩·브레이슬릿(위쪽 10%)의 가운데를 축으로 쓴다
+  const mids = [];
+  for (let y = y0; y <= y0 + ch * 0.1; y++) if (rows[y] >= rowMin) mids.push((rowL[y] + rowR[y]) / 2);
+  mids.sort((a, b) => a - b);
+  let cx = mids.length ? mids[mids.length >> 1] : (x0 + x1) / 2;
+  // 축에서 가까운 쪽 끝까지가 크라운 없는 케이스 절반. 이상하게 좁으면(스트랩이 비스듬한 사진 등) 전체 범위로 맞춘다
+  let caseW = 2 * Math.min(cx - x0, x1 + 1 - cx);
+  if (caseW < cw * 0.6) [cx, caseW] = [(x0 + x1 + 1) / 2, cw];
+  const measure = Math.sqrt(caseW * ch);
+  const size = Math.min(1600, Math.round(measure / FIT_SIZE));
+  const scale = Math.min((size * FIT_SIZE) / measure, (size * FIT_MAX_H) / ch);
+  const canvas = new OffscreenCanvas(size, size);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, size, size);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bitmap, x0, y0, cw, ch, size / 2 - (cx - x0) * scale, (size - ch * scale) / 2, cw * scale, ch * scale);
+  return canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+}
+
+/** 맞춘 대표 사진. 처음 한 번 만들어 원본과 따로 기기에 둔다(원본은 GitHub 사본·다른 사진 칸에서 그대로 쓴다). 못 구하면 null */
+async function coverBlob(value) {
+  const hit = await imgGet(fitKey(value)).catch(() => null);
+  if (hit) return hit;
+  const blob = await imageBlob(value);
+  if (!blob) return null;
+  const fitted = await fitCover(blob).catch(() => blob);
+  await imgPut(fitKey(value), fitted).catch(() => {});
+  imgStore("readwrite").then((store) => oldFitKeys(value).forEach((k) => store.delete(k))).catch(() => {});
+  return fitted;
 }
 
 // 같은 주소를 동시에 여러 번 받지 않게 받는 중인 요청을 함께 쓴다
@@ -106,11 +194,11 @@ const slug = (brand) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 
-/** 사진을 기기에서 꺼내 보여 준다. keep이 false면(가져오기 후보) 기기에 없는 주소는 저장하지 않고 바로 연다 */
-async function showImage(img, value, keep = true) {
+/** 사진을 기기에서 꺼내 보여 준다. keep이 false면(가져오기 후보) 기기에 없는 주소는 저장하지 않고 바로 연다. fit이면 맞춘 대표 사진으로 */
+async function showImage(img, value, keep = true, fit = false) {
   // 넘기는 사이 늦게 도착한 앞 사진이 덮어쓰지 않게 마지막 요청만 반영한다
   img.dataset.want = value;
-  const blob = keep ? await imageBlob(value) : await imgGet(value).catch(() => null);
+  const blob = fit ? await coverBlob(value) : keep ? await imageBlob(value) : await imgGet(value).catch(() => null);
   if (img.dataset.want !== value) return;
   if (!blob) return keep || !isUrl(value) ? void img.dispatchEvent(new Event("error")) : void (img.src = value);
   img.src = URL.createObjectURL(blob);
@@ -361,7 +449,7 @@ function renderItem(w) {
     img.alt = "";
     img.addEventListener("error", () => img.replaceWith(dial));
     photo.append(img);
-    showImage(img, cover);
+    showImage(img, cover, true, (w.updatedAt ?? 0) >= FIT_SINCE);
   } else {
     photo.append(dial);
   }
@@ -637,15 +725,16 @@ const prompt = (list) => `위 시계의 정보를 아래 JSON 배열 형식으�
 - released: 이 레퍼런스가 처음 출시된 연도. 4자리 숫자, 확인 못 하면 null. 모델 라인의 최초 출시 연도가 아님
 - note: 위 항목 외 특징 한두 문장 (200자 이내)
 - imgs: 필수. 웹 검색으로 찾은 이 시계 사진의 이미지 파일 직접 주소(https)를 담은 배열. 가져온 뒤 직접 골라낼 것이므로 후보를 넉넉히, 가능하면 6개 이상(최대 ${MAX_IMGS}개) 담을 것. 브랜드 공식 사이트를 먼저 보고, 모자라면 공인 판매처·시계 매체에서 보충
-  1) 첫 번째는 반드시 시계 하나만 정면으로 찍힌 흰색 배경의 제품 사진 (다이얼이 정면, 시계 전체가 잘리지 않음). 공식 사이트의 해당 레퍼런스 제품 페이지 대표 이미지에서 먼저 찾고, 없을 때만 밝은 단색 배경의 정면 사진으로 대체. 케이스백·측면·클로즈업·연출 사진은 첫 번째로 쓰지 말 것
+  1) 첫 번째는 반드시 시계 하나만 정면으로 찍힌 흰색 배경의 제품 사진 (다이얼이 정면, 시계 전체가 잘리지 않음. 스트랩·브레이슬릿 끝까지 사진 안에 들어오고 사방에 흰 여백이 있을 것. 케이스나 스트랩이 사진 가장자리에서 잘린 확대 사진은 안 됨). 공식 사이트의 해당 레퍼런스 제품 페이지 대표 이미지에서 먼저 찾고, 없을 때만 밝은 단색 배경의 정면 사진으로 대체. 케이스백·측면·클로즈업·연출 사진은 첫 번째로 쓰지 말 것. 후보가 여럿이면 정사각형에 가깝고, 시계가 12시를 위로 똑바로 서 있고, 그림자·반사가 없는 사진을 고를 것
   2) 순서: 두 번째는 케이스백(뒷면), 세 번째부터는 그 외 각도 (측면, 다이얼 클로즈업, 브레이슬릿·버클, 비스듬한 각도). 케이스백이 없으면 건너뛸 것. 두 번째부터는 흰색 배경이 아니어도 됨
   3) 모두 같은 레퍼런스·같은 색상의 사진만. 착용샷, 여러 개가 함께 찍힌 사진, 로고·문구·가격·워터마크가 덧붙은 이미지는 제외. 같은 사진을 크기만 달리해 여러 번 넣지 말 것
-  4) 주소에 크기 지정(w=, width=, resize, 300x300 등)이 있으면 가장 큰 버전의 주소로
+  4) 크기·화질: 긴 변 1000px 이상을 우선하고, 600px 미만은 넣지 말 것. 흐리거나 압축 자국이 심한 사진은 제외
+  5) 썸네일·미리보기 주소(thumb, small, preview, 150x150 등) 대신 원본 파일 주소로. 페이지에 srcset·확대(줌) 이미지가 있으면 그중 가장 큰 것. 주소에 크기 지정(w=, width=, resize, 300x300 등)이 있으면 가장 큰 버전의 주소로
 값 채우는 방법:
 - 기억으로 답하지 말고 웹 검색으로 확인할 것. 브랜드 공식 사이트의 스펙 → 공인 판매처 → 시계 매체 리뷰 순으로 찾기
 - 검색해도 출처에서 확인하지 못한 항목만 비울 것 (숫자는 null, 문자는 ""). 검색해 보지 않고 비우지 말 것
 - 비슷한 모델·이전 세대·다른 사이즈의 값으로 추정하지 말고, 같은 레퍼런스의 값만 쓸 것
-- 출력 전에 imgs의 첫 번째 사진이 1)을 만족하는지 다시 확인하고, 뒤쪽에 더 맞는 사진이 있으면 맨 앞으로 옮길 것
+- 출력 전에 imgs의 첫 번째 사진이 1)을 만족하는지 다시 확인하고, 뒤쪽에 더 맞는 사진이 있으면 맨 앞으로 옮길 것. 모든 imgs가 4)·5)를 만족하는지도 확인하고, 작은 버전 주소는 큰 버전으로 바꿀 것
 - 확실하지 않은 값은 지어내지 말 것. 단 imgs는 비워두지 말고, 주소를 지어내지도 말 것`;
 
 const importDialog = $("import-dialog");
@@ -997,15 +1086,26 @@ $("import-save").addEventListener("click", saveImport);
 $("import-cancel").addEventListener("click", () => importDialog.close());
 $("pick-close").addEventListener("click", () => $("pick-dialog").close());
 
-// 숨은 기능: 가져오기 제목을 누르면 저장된 시계 전체를 JSON으로 복사
+// 숨은 기능: 가져오기 제목을 누르면 저장된 시계 전체를, 시계 정보 제목을 누르면 그 시계만 JSON으로 복사.
+// 둘 다 배열이라 가져오기에 그대로 붙여넣을 수 있다
 const exportDialog = $("export-dialog");
-$("import-title").addEventListener("click", () => {
-  $("export-text").textContent = `저장된 시계 ${watches.length}개의 정보를 JSON으로 복사할까요?`;
+let exportList = [];
+function askExport(list, title, text) {
+  exportList = list;
+  $("export-title").textContent = title;
+  $("export-text").textContent = text;
   exportDialog.showModal();
+}
+$("import-title").addEventListener("click", () =>
+  askExport(watches, "전체 복사", `저장된 시계 ${watches.length}개의 정보를 JSON으로 복사할까요?`),
+);
+$("form-title").addEventListener("click", () => {
+  const w = watches.find((x) => x.id === editingId);
+  if (w) askExport([w], "복사", "시계의 정보를 JSON으로 복사할까요?");
 });
 $("export-no").addEventListener("click", () => exportDialog.close());
 $("export-yes").addEventListener("click", async () => {
-  await navigator.clipboard.writeText(JSON.stringify(watches, null, 2));
+  await navigator.clipboard.writeText(JSON.stringify(exportList, null, 2));
   exportDialog.close();
   toast("복사했습니다");
 });

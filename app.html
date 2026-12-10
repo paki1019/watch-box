@@ -35,7 +35,7 @@
   <dialog id="dialog">
     <form id="form" method="dialog">
       <div class="form-head">
-        <h2 tabindex="-1" autofocus>시계 정보</h2>
+        <h2 id="form-title" tabindex="-1" autofocus>시계 정보</h2>
         <button type="button" id="copy-refresh">갱신 프롬프트 복사</button>
       </div>
       <div id="hero" class="hero" hidden></div>
@@ -179,7 +179,7 @@
   </dialog>
 
   <dialog id="export-dialog">
-    <h2>전체 복사</h2>
+    <h2 id="export-title">전체 복사</h2>
     <p id="export-text"></p>
     <div class="actions">
       <button type="button" id="export-no">취소</button>
@@ -244,6 +244,7 @@
       <ul>
         <li>시계 정보는 크롬 계정으로 동기화되어 다른 기기에서도 보입니다. 이미지는 기기마다 주소로 받아 옵니다</li>
         <li><b>가져오기</b> 창의 맨 위 제목을 누르면 전체 시계가 JSON으로 복사됩니다. 보관해 두었다가 가져오기 창에 붙여넣으면 복원됩니다</li>
+        <li><b>시계 정보</b> 창의 맨 위 제목을 누르면 그 시계 하나만 JSON으로 복사됩니다</li>
       </ul>
 
       <h3>더 자세한 사용법</h3>
